@@ -1,0 +1,36 @@
+#!/bin/bash
+# say FROM TO MESSAGE...   TO = 전체 | 진행자 | 캐릭터 이름
+# 진행자만: 메시지 첫 단어가 @card:NN 이면 단서카드 원문, @file:경로 면 materials 파일 원문을 붙인다.
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NAMES="진행자 서지우 윤혜정 박태민 최도연 한규식 오민서 정다은"
+from=$1; to=$2; shift 2; msg="$*"
+
+valid() { for n in $NAMES; do [ "$n" = "$1" ] && return 0; done; return 1; }
+valid "$from" || { echo "unknown sender: $from"; exit 1; }
+[ "$to" = "전체" ] || valid "$to" || { echo "unknown recipient: $to (use 전체, 진행자, or a character name)"; exit 1; }
+[ "$to" = "$from" ] && { echo "cannot send to yourself"; exit 1; }
+[ -z "$msg" ] && { echo "empty message"; exit 1; }
+
+if [ "$from" = "진행자" ]; then
+  first=${msg%% *}; rest=${msg#"$first"}; [ "$rest" = "$msg" ] && rest=""
+  case "$first" in
+    @card:*)
+      no=${first#@card:}
+      body=$(awk -v no="$no" '
+        /^## `\[/ { on = ($0 ~ (" · " no "\\]`$")) }
+        on && $0 != "---" { print }' "$ROOT/gm/materials/단서카드.md")
+      [ -z "$body" ] && { echo "card $no not found"; exit 1; }
+      msg="${rest# }"$'\n'"$body" ;;
+    @file:*)
+      f="$ROOT/gm/materials/${first#@file:}"
+      [ -f "$f" ] || { echo "file not found: $f"; exit 1; }
+      msg="${rest# }"$'\n'"$(cat "$f")" ;;
+  esac
+fi
+
+clock=$(cat "$ROOT/clock.txt" 2>/dev/null || echo "--:--")
+if [ "$to" = "전체" ]; then label="$from → 전체"; recips=$NAMES; else label="$from → $to (귓속말)"; recips=$to; fi
+block=$(printf '[%s] %s\n%s\n\n' "$clock" "$label" "$msg")
+for r in $recips; do [ "$r" = "$from" ] || printf '%s\n\n' "$block" >> "$ROOT/inbox/$r.log"; done
+printf '%s\n\n' "$block" >> "$ROOT/log/transcript.log"
+echo "sent ($label)"

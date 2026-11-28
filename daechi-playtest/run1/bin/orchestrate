@@ -1,0 +1,43 @@
+#!/bin/bash
+# 시계를 돌리고, 각 에이전트가 쉬고 있을 때 쌓인 수신함을 프롬프트로 밀어 넣는다.
+# 시계 제어: gm/clock-control.txt 내용이 run 이면 진행, 그 외(stop)면 정지.
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SPM=${SPM:-40}   # 현실 초 / 현장 1분
+TICK=5
+START_MIN=$((23*60+20))
+AGENTS="진행자:gm 서지우:p-jiwoo 윤혜정:p-hyejeong 박태민:p-taemin 최도연:p-doyeon 한규식:p-kyusik 오민서:p-minseo 정다은:p-daeun"
+PLAYERS="서지우 윤혜정 박태민 최도연 한규식 오민서 정다은"
+
+elapsed=$(cat "$ROOT/elapsed.txt" 2>/dev/null || echo 0)
+last_min=-1
+
+hhmm() { local m=$(( ($1) % 1440 )); printf '%02d:%02d' $((m/60)) $((m%60)); }
+idle() { local s; s=$(hc get "$1" --json 2>/dev/null | jq -r '.status.state'); [ "$s" = idle ] || [ "$s" = done ]; }
+
+while true; do
+  [ "$(tr -d '[:space:]' < "$ROOT/gm/clock-control.txt" 2>/dev/null)" = run ] && running=1 || running=0
+  [ $running = 1 ] && elapsed=$((elapsed + TICK)) && echo $elapsed > "$ROOT/elapsed.txt"
+  gmin=$((elapsed / SPM))
+  now=$(hhmm $((START_MIN + gmin)))
+  echo "$now" > "$ROOT/clock.txt"
+  new_min=0; [ $gmin != $last_min ] && new_min=1 && last_min=$gmin
+
+  if [ $new_min = 1 ] && [ $running = 1 ] && [ $((gmin % 5)) = 0 ] && [ $gmin -gt 0 ]; then
+    for p in $PLAYERS; do printf '[%s] ⏱ 현장 시각 %s\n\n' "$now" "$now" >> "$ROOT/inbox/$p.log"; done
+  fi
+
+  for pair in $AGENTS; do
+    who=${pair%%:*}; a=${pair#*:}; f="$ROOT/inbox/$who.log"; c="$ROOT/cursor/$who"
+    size=$(stat -f%z "$f" 2>/dev/null || echo 0); cur=$(cat "$c" 2>/dev/null || echo 0)
+    status="시계 진행 중"; [ $running = 0 ] && status="시계 정지"
+    if [ "$size" -gt "$cur" ] && idle "$a"; then
+      body=$(tail -c +$((cur + 1)) "$f")
+      echo "$size" > "$c"
+      hc send "$a" "$(printf '━━ 현장 시각 %s (%s) · 새로 들어온 내용 ━━\n%s\n━━ 끝 ━━' "$now" "$status" "$body")" >/dev/null 2>&1
+      echo "$(date +%T) $now → $who ($((size - cur))B)" >> "$ROOT/log/orchestrator.log"
+    elif [ "$who" = 진행자 ] && [ $new_min = 1 ] && idle "$a"; then
+      hc send "$a" "━━ 현장 시각 $now ($status) · 새 메시지 없음. 이 시각에 할 일이 있으면 하고, 없으면 아무것도 하지 마라. ━━" >/dev/null 2>&1
+    fi
+  done
+  sleep $TICK
+done
